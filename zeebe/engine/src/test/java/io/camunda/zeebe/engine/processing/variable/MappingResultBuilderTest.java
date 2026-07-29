@@ -17,9 +17,9 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
-final class InputMappingResultBuilderTest {
+final class MappingResultBuilderTest {
 
-  private final InputMappingResultBuilder builder = new InputMappingResultBuilder();
+  private final MappingResultBuilder builder = new MappingResultBuilder();
 
   @Test
   void shouldBuildEmptyDocument() {
