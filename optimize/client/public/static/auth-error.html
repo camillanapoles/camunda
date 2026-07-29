@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Optimize</title>
+  <link rel="shortcut icon" href="../favicon.ico">
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+      color: #161616;
+      background-color: #f4f4f4;
+    }
+
+    main {
+      max-width: 40rem;
+      padding: 2rem;
+      font-size: 1rem;
+      line-height: 1.5;
+    }
+
+    h1 {
+      margin: 0 0 1rem;
+      font-size: 1.75rem;
+      font-weight: 400;
+    }
+
+    h2 {
+      margin: 2rem 0 0.5rem;
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+
+    p {
+      margin: 0;
+    }
+
+    ol {
+      margin: 0 0 1rem;
+      padding-left: 1.25rem;
+    }
+
+    li {
+      margin-bottom: 0.5rem;
+    }
+
+    code {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 0.875rem;
+      padding: 0 0.25rem;
+      background-color: #e0e0e0;
+    }
+
+    a {
+      color: #0f62fe;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>No authorization to access Optimize</h1>
+    <p>
+      You have no permission to use Optimize. An administrator must give your user the Optimize
+      permission in Management Identity.
+    </p>
+    <h2>How to resolve this</h2>
+    <ol>
+      <li>Open Management Identity and go to <strong>Roles</strong>.</li>
+      <li>
+        Select a role that has the <strong>Optimize API</strong> permission
+        <code>write:*</code>, or add that permission to a role.
+      </li>
+      <li>
+        Assign the role to your user. You can assign it to the user directly, or to a group that
+        your user is a member of.
+      </li>
+      <li>
+        Log out of all Camunda components, then log in again. The new permission is only in the
+        access token after a new login.
+      </li>
+    </ol>
+    <p>
+      For more information, see the
+      <a
+        href="https://docs.camunda.io/docs/self-managed/components/management-identity/access-management/access-management-overview/"
+        target="_blank"
+        rel="noopener noreferrer"
+        >access management documentation</a
+      >.
+    </p>
+  </main>
+</body>
+</html>

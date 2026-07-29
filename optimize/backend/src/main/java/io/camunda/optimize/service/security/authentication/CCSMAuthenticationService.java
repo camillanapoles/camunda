@@ -29,12 +29,13 @@ import java.util.Arrays;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 @Component
 @Conditional(CCSMCondition.class)
 public class CCSMAuthenticationService extends AbstractAuthenticationService {
+
+  public static final String AUTH_ERROR_PAGE = "static/auth-error.html";
 
   private static final Logger LOG =
       org.slf4j.LoggerFactory.getLogger(CCSMAuthenticationService.class);
@@ -67,9 +68,13 @@ public class CCSMAuthenticationService extends AbstractAuthenticationService {
       tokens = ccsmTokenService.exchangeAuthCode(authCode, uri);
       accessToken = ccsmTokenService.verifyToken(tokens.getAccessToken());
     } catch (final NotAuthorizedException ex) {
-      response.sendError(
-          HttpStatus.FORBIDDEN.value(),
-          "User has no authorization to access Optimize. Please check your Identity configuration");
+      LOG.debug(
+          "User has no authorization to access Optimize. Please check your Identity configuration",
+          ex);
+      // Sending an error here would make Tomcat dispatch to /error, which requires authentication
+      // and therefore starts the login flow again, ending in a redirect loop. Instead we redirect
+      // to a public page that explains the missing authorization.
+      response.sendRedirect(buildAuthErrorRedirect(uri));
       return;
     }
     ccsmTokenService
@@ -95,7 +100,11 @@ public class CCSMAuthenticationService extends AbstractAuthenticationService {
     }
   }
 
-  private String buildRootRedirect(final URI uri) {
+  private String buildAuthErrorRedirect(final URI uri) {
+    return buildRootUrl(uri) + AUTH_ERROR_PAGE;
+  }
+
+  private String buildRootUrl(final URI uri) {
     final String configuredRedirectRootUrl =
         configurationService.getAuthConfiguration().getCcsmAuthConfiguration().getRedirectRootUrl();
     String redirectUri;
@@ -111,17 +120,18 @@ public class CCSMAuthenticationService extends AbstractAuthenticationService {
       redirectUri += configurationService.getContextPath().orElse("/");
     }
 
+    // There are some instances where the final slash is needed to load the page, with Tomcat.
+    return StringUtils.appendIfMissing(redirectUri, "/");
+  }
+
+  private String buildRootRedirect(final URI uri) {
+    final String rootUrl = buildRootUrl(uri);
+
     // Instead of redirecting to the home page, we redirect to a redirector that
     // will redirect again to the home page. The reason is that we need to attach
     // auth cookies to the request, and this only happens if the redirection is initiated
     // by a human. Having a redirector that does window.location=<url> simulates the behavior.
-    String targetUri = redirectUri;
-
-    // There are some instances where the final slash is needed to load the page, with Tomcat.
-    targetUri = StringUtils.appendIfMissing(targetUri, "/");
-
-    redirectUri = StringUtils.appendIfMissing(redirectUri, "/");
-    redirectUri += "static/redirect.html?url=" + targetUri;
+    final String redirectUri = rootUrl + "static/redirect.html?url=" + rootUrl;
 
     LOG.trace("Using root redirect Url: {}", redirectUri);
     return redirectUri;

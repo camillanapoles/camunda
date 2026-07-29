@@ -70,6 +70,7 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 public class CCSMSecurityConfigurerAdapter extends AbstractSecurityConfigurerAdapter {
 
   private static final Logger LOG = LoggerFactory.getLogger(CCSMSecurityConfigurerAdapter.class);
+  private static final String ERROR_PATH = "/error";
 
   private final CCSMTokenService ccsmTokenService;
 
@@ -177,6 +178,11 @@ public class CCSMSecurityConfigurerAdapter extends AbstractSecurityConfigurerAda
                                   .matcher(createApiPath(AUTHENTICATION_PATH + CALLBACK)),
                               PathPatternRequestMatcher.withDefaults()
                                   .matcher(createApiPath(AUTHENTICATION_PATH + LOGOUT)))
+                          .permitAll()
+                          // The container error page must be public, otherwise an error
+                          // dispatch starts the login flow again and causes a redirect loop
+                          .requestMatchers(
+                              PathPatternRequestMatcher.withDefaults().matcher(ERROR_PATH))
                           .permitAll()
                           // Static resources
                           .requestMatchers(
