@@ -15,13 +15,12 @@ import io.camunda.search.query.AuthorizationQuery;
 import io.camunda.security.api.model.CamundaAuthentication;
 import io.camunda.security.api.model.authz.Authorization;
 import io.camunda.security.api.model.authz.AuthorizationResourceType;
-import io.camunda.security.api.model.authz.EntityType;
 import io.camunda.security.api.model.authz.PermissionType;
 import io.camunda.security.api.model.authz.ResourceType;
+import io.camunda.security.auth.AuthenticatedOwnerIds;
 import io.camunda.security.core.authz.ResourceAccessChecks;
 import io.camunda.security.core.port.out.AuthorizationRepositoryPort;
 import io.camunda.spring.utils.PhysicalTenantContext;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -35,10 +34,11 @@ import org.slf4j.LoggerFactory;
  * the library's data shape. The library's {@code ResourcePermissionService} consumes the returned
  * records to answer "does this principal have permission P on resource R of type T?".
  *
- * <p>Owner-id resolution mirrors {@code io.camunda.security.core.authz.AuthorizationChecker}:
- * direct grants on the user/client plus grants reachable via the principal's groups, roles, and
- * mapping rules. Lookups bypass tenant/resource access checks because this port is consulted to
- * compute those checks itself ({@link ResourceAccessChecks#disabled()}).
+ * <p>Owner-id resolution is delegated to {@link AuthenticatedOwnerIds}, which mirrors {@code
+ * io.camunda.security.core.authz.AuthorizationChecker}: direct grants on the user/client plus
+ * grants reachable via the principal's groups, roles, and mapping rules. Lookups bypass
+ * tenant/resource access checks because this port is consulted to compute those checks itself
+ * ({@link ResourceAccessChecks#disabled()}).
  *
  * <p>The reader is resolved per request: {@code findAuthorizations} reads from the {@link
  * AuthorizationReader} of the in-context physical tenant, selected from {@link
@@ -58,7 +58,7 @@ public class AuthorizationRepositoryAdapter implements AuthorizationRepositoryPo
   @Override
   public Set<Authorization> findAuthorizations(
       final CamundaAuthentication authentication, final ResourceType resourceType) {
-    final var ownerTypeToOwnerIds = collectOwnerTypeToOwnerIds(authentication);
+    final var ownerTypeToOwnerIds = AuthenticatedOwnerIds.collect(authentication);
     if (ownerTypeToOwnerIds.isEmpty()) {
       LOG.trace(
           "findAuthorizations: no owner ids resolved for principal, resourceType={}", resourceType);
@@ -116,30 +116,6 @@ public class AuthorizationRepositoryAdapter implements AuthorizationRepositoryPo
     return permissionsByResourceId.entrySet().stream()
         .map(e -> new Authorization(resourceType, e.getKey(), Set.copyOf(e.getValue())))
         .collect(Collectors.toUnmodifiableSet());
-  }
-
-  private static Map<EntityType, Set<String>> collectOwnerTypeToOwnerIds(
-      final CamundaAuthentication authentication) {
-    final var ownerTypeToOwnerIds = new HashMap<EntityType, Set<String>>();
-    if (authentication.authenticatedUsername() != null) {
-      ownerTypeToOwnerIds.put(EntityType.USER, Set.of(authentication.authenticatedUsername()));
-    }
-    if (authentication.authenticatedClientId() != null) {
-      ownerTypeToOwnerIds.put(EntityType.CLIENT, Set.of(authentication.authenticatedClientId()));
-    }
-    final var groupIds = authentication.authenticatedGroupIds();
-    if (groupIds != null && !groupIds.isEmpty()) {
-      ownerTypeToOwnerIds.put(EntityType.GROUP, new HashSet<>(groupIds));
-    }
-    final var roleIds = authentication.authenticatedRoleIds();
-    if (roleIds != null && !roleIds.isEmpty()) {
-      ownerTypeToOwnerIds.put(EntityType.ROLE, new HashSet<>(roleIds));
-    }
-    final var mappingRuleIds = authentication.authenticatedMappingRuleIds();
-    if (mappingRuleIds != null && !mappingRuleIds.isEmpty()) {
-      ownerTypeToOwnerIds.put(EntityType.MAPPING_RULE, new HashSet<>(mappingRuleIds));
-    }
-    return ownerTypeToOwnerIds;
   }
 
   // The library's ResourceType / PermissionType were lifted verbatim from zeebe-protocol per
