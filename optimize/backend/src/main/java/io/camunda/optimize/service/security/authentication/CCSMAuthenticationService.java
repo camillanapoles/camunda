@@ -68,12 +68,10 @@ public class CCSMAuthenticationService extends AbstractAuthenticationService {
       tokens = ccsmTokenService.exchangeAuthCode(authCode, uri);
       accessToken = ccsmTokenService.verifyToken(tokens.getAccessToken());
     } catch (final NotAuthorizedException ex) {
-      LOG.debug(
-          "User has no authorization to access Optimize. Please check your Identity configuration",
-          ex);
+      LOG.warn("Login callback failed: {}", ex.getMessage(), ex);
       // Sending an error here would make Tomcat dispatch to /error, which requires authentication
       // and therefore starts the login flow again, ending in a redirect loop. Instead we redirect
-      // to a public page that explains the missing authorization.
+      // to a public page that explains the possible causes.
       response.sendRedirect(buildAuthErrorRedirect(uri));
       return;
     }

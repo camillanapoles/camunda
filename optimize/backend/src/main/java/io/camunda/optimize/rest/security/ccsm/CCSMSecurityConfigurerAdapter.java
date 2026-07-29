@@ -31,6 +31,7 @@ import io.camunda.optimize.service.util.configuration.ConfigurationService;
 import io.camunda.optimize.service.util.configuration.OptimizeApiConfiguration;
 import io.camunda.optimize.service.util.configuration.condition.CCSMCondition;
 import io.camunda.optimize.tomcat.CCSMRequestAdjustmentFilter;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -70,7 +71,6 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 public class CCSMSecurityConfigurerAdapter extends AbstractSecurityConfigurerAdapter {
 
   private static final Logger LOG = LoggerFactory.getLogger(CCSMSecurityConfigurerAdapter.class);
-  private static final String ERROR_PATH = "/error";
 
   private final CCSMTokenService ccsmTokenService;
 
@@ -179,10 +179,11 @@ public class CCSMSecurityConfigurerAdapter extends AbstractSecurityConfigurerAda
                               PathPatternRequestMatcher.withDefaults()
                                   .matcher(createApiPath(AUTHENTICATION_PATH + LOGOUT)))
                           .permitAll()
-                          // The container error page must be public, otherwise an error
-                          // dispatch starts the login flow again and causes a redirect loop
-                          .requestMatchers(
-                              PathPatternRequestMatcher.withDefaults().matcher(ERROR_PATH))
+                          // An error dispatch must complete without the authentication entry
+                          // point, otherwise it starts the login flow again and causes a
+                          // redirect loop. Only the ERROR dispatch is public here: a direct
+                          // request to /error still needs authentication.
+                          .dispatcherTypeMatchers(DispatcherType.ERROR)
                           .permitAll()
                           // Static resources
                           .requestMatchers(
