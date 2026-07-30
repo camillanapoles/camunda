@@ -168,9 +168,11 @@ final class ExporterDeleteTest {
                           .withDataConfig(
                               data -> {
                                 data.setSnapshotPeriod(Duration.ofMinutes(5));
+                                // segment size must fit the atomic identity-setup batch written
+                                // at startup; 64KB is too small and causes the broker to fail
                                 data.getPrimaryStorage()
                                     .getLogStream()
-                                    .setLogSegmentSize(DataSize.ofKilobytes(64));
+                                    .setLogSegmentSize(DataSize.ofKilobytes(128));
                                 data.getPrimaryStorage().getLogStream().setLogIndexDensity(1);
                               })
                           .withClusterConfig(
