@@ -8,6 +8,7 @@
 package io.camunda.zeebe.dynamic.config.rebalance;
 
 import io.camunda.zeebe.dynamic.config.state.ClusterConfiguration;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -29,6 +30,7 @@ public final class RebalanceRun {
   private final boolean dryRun;
   private final ClusterConfiguration configuration;
   private final List<PartitionRebalance> partitions = new ArrayList<>();
+  private final long startedAtNanos = System.nanoTime();
 
   private boolean cancelRequested;
 
@@ -64,6 +66,11 @@ public final class RebalanceRun {
    */
   public ClusterConfiguration configuration() {
     return configuration;
+  }
+
+  /** How long this rebalance has been running. */
+  public Duration elapsed() {
+    return Duration.ofNanos(System.nanoTime() - startedAtNanos);
   }
 
   /**

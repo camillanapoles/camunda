@@ -19,12 +19,14 @@ import io.atomix.raft.protocol.LeadershipTransferResultRequest;
 import io.atomix.raft.protocol.LeadershipTransferResultResponse;
 import io.atomix.raft.protocol.RaftResponse.Status;
 import io.camunda.cluster.PhysicalTenantIds;
+import io.camunda.zeebe.dynamic.config.metrics.ClusterRebalanceMetrics;
 import io.camunda.zeebe.dynamic.config.state.ClusterConfiguration;
 import io.camunda.zeebe.dynamic.config.state.DynamicPartitionConfig;
 import io.camunda.zeebe.dynamic.config.state.MemberState;
 import io.camunda.zeebe.dynamic.config.state.PartitionState;
 import io.camunda.zeebe.scheduler.future.ActorFuture;
 import io.camunda.zeebe.scheduler.testing.TestConcurrencyControl;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,6 +54,7 @@ final class SequentialRebalanceRunnerTest {
       SequentialRebalanceRunner.LEADERSHIP_OBSERVATION_INTERVAL.multipliedBy(
           (int) OBSERVATIONS_UNTIL_LEADER_WAIT_TIMEOUT);
 
+  private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private final DynamicPartitionConfig partitionConfig = DynamicPartitionConfig.init();
   // Scheduled tasks are queued rather than run inline, so a test decides when the runner next looks
   // at the topology.
@@ -453,6 +456,70 @@ final class SequentialRebalanceRunnerTest {
     assertThat(transfers.initiated).isEmpty();
   }
 
+  @Test
+  void shouldReportHowBalancedTheClusterIs() {
+    // given
+    final var configuration = configurationWithPartitions(2);
+    leaders.put(2, MEMBER_2);
+
+    // when
+    start(configuration);
+
+    // then
+    assertThat(gauge("zeebe.cluster.rebalance.ratio")).isEqualTo(0.5);
+  }
+
+  @Test
+  void shouldReportTheClusterFullyBalancedOnceEveryTransferLanded() {
+    // given
+    start(configurationWithPartitions(1));
+
+    // when
+    transfers.accept();
+    transfers.report(LeadershipTransferResult.TRANSFERRED);
+
+    // then
+    assertThat(gauge("zeebe.cluster.rebalance.ratio")).isEqualTo(1.0);
+  }
+
+  @Test
+  void shouldReportOnlyTheStateEachPartitionIsIn() {
+    // when
+    start(configurationWithPartitions(1));
+
+    // then
+    assertThat(partitionStateGauge(PartitionRebalanceState.TRANSFERRING)).isEqualTo(1);
+    assertThat(partitionStateGauge(PartitionRebalanceState.PENDING)).isZero();
+    assertThat(partitionStateGauge(PartitionRebalanceState.TRANSFERRED)).isZero();
+  }
+
+  @Test
+  void shouldReportHowManyPartitionsAreStillToResolve() {
+    // given
+    start(configurationWithPartitions(2));
+    transfers.accept();
+
+    // when
+    transfers.report(LeadershipTransferResult.TRANSFERRED);
+
+    // then
+    assertThat(gauge("zeebe.cluster.rebalance.partition.pending")).isEqualTo(1);
+  }
+
+  private double gauge(final String name) {
+    return registry.get(name).gauge().value();
+  }
+
+  private double partitionStateGauge(final PartitionRebalanceState state) {
+    return registry
+        .get("zeebe.cluster.rebalance.partition.state")
+        .tag("partition", "1")
+        .tag("physicalTenant", GROUP)
+        .tag("state", state.name())
+        .gauge()
+        .value();
+  }
+
   private RebalanceRun planOnly(final ClusterConfiguration configuration) {
     final var rebalance = new RebalanceRun(7, RebalanceOverrides.none(), true, configuration);
     run(rebalance).join();
@@ -482,7 +549,12 @@ final class SequentialRebalanceRunnerTest {
 
   private ActorFuture<Void> run(final RebalanceRun rebalance) {
     return new SequentialRebalanceRunner(
-            COORDINATOR, executor, partitionLeaders, transfers, LEADER_WAIT_TIMEOUT)
+            COORDINATOR,
+            executor,
+            partitionLeaders,
+            transfers,
+            new ClusterRebalanceMetrics(registry),
+            LEADER_WAIT_TIMEOUT)
         .run(rebalance);
   }
 

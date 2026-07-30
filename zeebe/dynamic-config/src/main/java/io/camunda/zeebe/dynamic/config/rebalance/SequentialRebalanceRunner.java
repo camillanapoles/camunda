@@ -15,13 +15,17 @@ import io.atomix.raft.protocol.LeadershipTransferInitiateResponse;
 import io.atomix.raft.protocol.LeadershipTransferResultRequest;
 import io.atomix.raft.protocol.LeadershipTransferResultResponse;
 import io.atomix.raft.protocol.RaftResponse.Status;
+import io.camunda.cluster.PartitionId;
 import io.camunda.cluster.PhysicalTenantIds;
+import io.camunda.zeebe.dynamic.config.metrics.ClusterRebalanceMetrics;
 import io.camunda.zeebe.dynamic.config.state.ClusterConfiguration;
 import io.camunda.zeebe.scheduler.ConcurrencyControl;
 import io.camunda.zeebe.scheduler.future.ActorFuture;
 import io.camunda.zeebe.util.VisibleForTesting;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.jspecify.annotations.NullMarked;
@@ -102,6 +106,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
   private final ConcurrencyControl executor;
   private final PartitionLeaders partitionLeaders;
   private final LeadershipTransferProtocol transfers;
+  private final ClusterRebalanceMetrics metrics;
   private final Duration leaderWaitTimeout;
 
   /**
@@ -116,11 +121,13 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
       final ConcurrencyControl executor,
       final PartitionLeaders partitionLeaders,
       final LeadershipTransferProtocol transfers,
+      final ClusterRebalanceMetrics metrics,
       final Duration leaderWaitTimeout) {
     this.localMemberId = localMemberId;
     this.executor = executor;
     this.partitionLeaders = partitionLeaders;
     this.transfers = transfers;
+    this.metrics = metrics;
     this.leaderWaitTimeout = leaderWaitTimeout;
   }
 
@@ -128,6 +135,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
   public ActorFuture<Void> run(final RebalanceRun rebalance) {
     rebalance.plan(plan(rebalance.configuration()));
     logPlan(rebalance);
+    publish(rebalance);
     final ActorFuture<Void> completion = executor.createFuture();
     if (rebalance.dryRun()) {
       // A dry run answers with the plan and stops there: no partition is paused and no leadership
@@ -224,6 +232,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
 
     rebalance.updatePartition(
         index, pending -> pending.withState(PartitionRebalanceState.TRANSFERRING));
+    publish(rebalance);
     // Subscribed before asking, so that a leader that resolves the transfer straight away still
     // finds someone listening for the outcome.
     transfers.onResult(
@@ -295,6 +304,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
                 partition,
                 observed);
             rebalance.updatePartition(index, PartitionRebalance::transferred);
+            publish(rebalance);
             transferFrom(rebalance, index + 1, completion);
             return;
           }
@@ -415,6 +425,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
           partition,
           result.desiredLeader());
       rebalance.updatePartition(index, PartitionRebalance::transferred);
+      publish(rebalance);
       transferFrom(rebalance, index + 1, completion);
       return;
     }
@@ -438,6 +449,7 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
       final @Nullable String reason,
       final ActorFuture<Void> completion) {
     rebalance.updatePartition(index, partition -> partition.withState(state, reason));
+    publish(rebalance);
     transferFrom(rebalance, index + 1, completion);
   }
 
@@ -451,6 +463,34 @@ public final class SequentialRebalanceRunner implements RebalanceRunner {
         count(partitions, PartitionRebalanceState.FAILED),
         count(partitions, PartitionRebalanceState.PENDING));
     complete(completion);
+  }
+
+  /**
+   * Reports where the rebalance stands, whole and per partition. Published in one go after every
+   * change rather than piecemeal, so the partition states, the pending counts and the ratio always
+   * describe the same moment.
+   */
+  private void publish(final RebalanceRun rebalance) {
+    final var partitions = rebalance.partitions();
+    final Map<String, Long> pendingPerGroup = new HashMap<>();
+    var balanced = 0;
+    for (final var partition : partitions) {
+      metrics.setPartitionState(
+          new PartitionId(partition.physicalTenantId(), partition.partitionId()),
+          partition.state());
+      pendingPerGroup.merge(
+          partition.physicalTenantId(), isResolved(partition) ? 0L : 1L, Long::sum);
+      if (partition.isBalanced()) {
+        balanced++;
+      }
+    }
+    pendingPerGroup.forEach(metrics::setPartitionsPending);
+    metrics.setRatio(partitions.isEmpty() ? 1 : (double) balanced / partitions.size());
+  }
+
+  private static boolean isResolved(final PartitionRebalance partition) {
+    return partition.state() != PartitionRebalanceState.PENDING
+        && partition.state() != PartitionRebalanceState.TRANSFERRING;
   }
 
   private void logPlan(final RebalanceRun rebalance) {
