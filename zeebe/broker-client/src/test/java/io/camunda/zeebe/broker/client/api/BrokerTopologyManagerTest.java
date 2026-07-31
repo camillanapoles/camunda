@@ -17,6 +17,8 @@ import io.atomix.cluster.Member;
 import io.atomix.cluster.MemberConfig;
 import io.atomix.cluster.MemberId;
 import io.camunda.zeebe.broker.client.impl.BrokerTopologyManagerImpl;
+import io.camunda.zeebe.dynamic.config.state.BrokerPartitionState;
+import io.camunda.zeebe.dynamic.config.state.BrokerState;
 import io.camunda.zeebe.dynamic.config.state.ClusterChangePlan.Status;
 import io.camunda.zeebe.dynamic.config.state.ClusterConfiguration;
 import io.camunda.zeebe.dynamic.config.state.CompletedChange;
@@ -24,6 +26,7 @@ import io.camunda.zeebe.dynamic.config.state.CurrentClusterConfiguration;
 import io.camunda.zeebe.dynamic.config.state.DynamicPartitionConfig;
 import io.camunda.zeebe.dynamic.config.state.GlobalConfiguration;
 import io.camunda.zeebe.dynamic.config.state.MemberState;
+import io.camunda.zeebe.dynamic.config.state.PartitionGroupConfiguration;
 import io.camunda.zeebe.dynamic.config.state.PartitionState;
 import io.camunda.zeebe.dynamic.config.state.PhasedChangeState;
 import io.camunda.zeebe.protocol.impl.encoding.BrokerInfo;
@@ -769,14 +772,79 @@ final class BrokerTopologyManagerTest {
   }
 
   @Test
-  void shouldApplyDefaultGroupConfigurationToAllTenantsWhileNewConfigDisabled() {
+  void shouldResolveEachGroupsOwnConfiguredClusterState() {
     // given -- a broker joins a non-default tenant group
     final var brokerId = BrokerMemberId.from(0);
     final var tenant1Info = createBrokerWithGroup(brokerId, "tenant1");
     notifyEvent(createMemberAddedEvent(tenant1Info));
 
-    // when -- the cluster configuration (single, legacy group) is updated with partition
-    // assignments
+    // when -- the new-model cluster configuration carries distinct partition groups for
+    // "default" and "tenant1", each with a different partition assignment
+    final var defaultGroup =
+        new PartitionGroupConfiguration(
+            PartitionGroupConfiguration.INITIAL_VERSION,
+            PartitionGroupConfiguration.INITIAL_INCARNATION_NUMBER,
+            Map.of(
+                MemberId.from("1"),
+                BrokerPartitionState.initialize(
+                    Map.of(
+                        1,
+                        PartitionState.active(1, DynamicPartitionConfig.init()),
+                        2,
+                        PartitionState.active(1, DynamicPartitionConfig.init())))),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty());
+    final var tenant1Group =
+        new PartitionGroupConfiguration(
+            PartitionGroupConfiguration.INITIAL_VERSION,
+            PartitionGroupConfiguration.INITIAL_INCARNATION_NUMBER,
+            Map.of(
+                MemberId.from("2"),
+                BrokerPartitionState.initialize(
+                    Map.of(5, PartitionState.active(1, DynamicPartitionConfig.init())))),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty());
+    final var clusterConfiguration =
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            new GlobalConfiguration(
+                GlobalConfiguration.INITIAL_VERSION,
+                Optional.empty(),
+                Map.of(
+                    MemberId.from("1"), BrokerState.initializeAsActive(),
+                    MemberId.from("2"), BrokerState.initializeAsActive()),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()),
+            Map.of(DEFAULT_PHYSICAL_TENANT_ID, defaultGroup, "tenant1", tenant1Group),
+            PhasedChangeState.empty());
+    topologyManager.onClusterConfigurationUpdated(clusterConfiguration);
+    actorSchedulerRule.workUntilDone();
+
+    // then -- the default group resolves its own partitions, not tenant1's
+    Awaitility.await()
+        .untilAsserted(
+            () -> assertThat(topologyManager.getTopology().getClusterSize()).isEqualTo(2));
+    assertThat(topologyManager.getTopology().getPartitionsCount()).isEqualTo(2);
+    assertThat(topologyManager.getTopology().getPartitions()).isEqualTo(List.of(1, 2));
+
+    // and -- tenant1 resolves its own partitions, not the default group's
+    assertThat(topologyManager.getTopology("tenant1").getClusterSize()).isEqualTo(2);
+    assertThat(topologyManager.getTopology("tenant1").getPartitionsCount()).isEqualTo(1);
+    assertThat(topologyManager.getTopology("tenant1").getPartitions()).isEqualTo(List.of(5));
+  }
+
+  @Test
+  void shouldSkipUpdatingGroupWithoutConfiguration() {
+    // given -- a broker joins a non-default tenant group, so the topology manager tracks it
+    final var brokerId = BrokerMemberId.from(0);
+    final var tenant1Info = createBrokerWithGroup(brokerId, "tenant1");
+    notifyEvent(createMemberAddedEvent(tenant1Info));
+
+    // when -- the new-model cluster configuration only has a "default" partition group, not
+    // "tenant1" (e.g. tenant1 hasn't been migrated into the new model's partition groups yet)
     final var clusterTopologyWithTwoBrokers =
         ClusterConfiguration.init()
             .addMember(
@@ -791,15 +859,15 @@ final class BrokerTopologyManagerTest {
     topologyManager.onClusterConfigurationUpdated(clusterTopologyWithTwoBrokers);
     actorSchedulerRule.workUntilDone();
 
-    // then -- tenant1's configured cluster state mirrors the default group's: with
-    // USE_NEW_CONFIG disabled, updateConfiguredClusterState always resolves the default group's
-    // configuration regardless of which tenant is being updated. This does not yet exercise
-    // per-tenant configuration resolution, which is unreachable while the flag is off.
+    // then -- the default group is updated
     Awaitility.await()
         .untilAsserted(
-            () -> assertThat(topologyManager.getTopology("tenant1").getClusterSize()).isEqualTo(2));
-    assertThat(topologyManager.getTopology("tenant1").getPartitionsCount()).isEqualTo(2);
-    assertThat(topologyManager.getTopology("tenant1").getPartitions()).isEqualTo(List.of(1, 2));
+            () -> assertThat(topologyManager.getTopology().getClusterSize()).isEqualTo(2));
+    assertThat(topologyManager.getTopology().getPartitionsCount()).isEqualTo(2);
+    assertThat(topologyManager.getTopology().getPartitions()).isEqualTo(List.of(1, 2));
+
+    // and -- tenant1 is left uninitialized, since fromLegacy() never produces a "tenant1" group
+    assertThat(topologyManager.getTopology("tenant1").isInitialized()).isFalse();
   }
 
   @Test
