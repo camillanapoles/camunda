@@ -158,11 +158,14 @@ public record CurrentClusterConfiguration(
             Optional.empty(),
             Optional.empty());
 
-    return new CurrentClusterConfiguration(
-        INITIAL_VERSION,
-        globalConfiguration,
-        Map.of(DEFAULT_GROUP, defaultGroup),
-        toPhasedChangeState(legacy));
+    final PhasedChangeState phasedChangeState = toPhasedChangeState(legacy);
+    final var migratedConfig =
+        new CurrentClusterConfiguration(
+            INITIAL_VERSION,
+            globalConfiguration,
+            Map.of(DEFAULT_GROUP, defaultGroup),
+            phasedChangeState);
+    return phasedChangeState.pending().map(migratedConfig::applyPhase).orElse(migratedConfig);
   }
 
   /**

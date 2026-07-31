@@ -173,10 +173,85 @@ class CurrentClusterConfigurationTest {
                       CurrentClusterConfiguration.DEFAULT_GROUP,
                       List.of(partitionJoin, partitionLeave))),
               new GlobalPhase(List.of(memberLeave)));
-      // and — the pending change is NOT left on the default group
+      // and — phase 0 (the first global phase) is already activated, like initPlan does
+      assertThat(migrated.globalConfiguration().hasPendingChanges()).isTrue();
+      assertThat(migrated.globalConfiguration().pendingChanges().orElseThrow().pendingOperations())
+          .containsExactly(memberJoin);
+      // and — the pending change is NOT left on the default group, since phase 0 is global
       assertThat(
               migrated.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP).pendingChanges())
           .isEmpty();
+    }
+
+    @Test
+    void shouldActivateFirstPhaseOnDefaultGroupWhenItIsAPartitionPhase() {
+      // given — a legacy pending plan whose first (and only) run of operations is partition-scoped
+      final var join = new PartitionJoinOperation(MEMBER_0, 1, 1);
+      final var leave = new PartitionLeaveOperation(MEMBER_0, 1, 1);
+      final var legacy =
+          ClusterConfiguration.builder()
+              .version(5)
+              .members(Map.of(MEMBER_0, activeMember()))
+              .pendingChanges(Optional.of(ClusterChangePlan.init(2, List.of(join, leave))))
+              .build();
+
+      // when
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+
+      // then — phase 0 is already activated on the default group, mirroring initPlan's semantics
+      final var defaultGroup = migrated.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP);
+      assertThat(defaultGroup.hasPendingChanges()).isTrue();
+      assertThat(defaultGroup.pendingChanges().orElseThrow().pendingOperations())
+          .containsExactly(join, leave);
+      // and — the global configuration is untouched, since phase 0 targets the default group only
+      assertThat(migrated.globalConfiguration().hasPendingChanges()).isFalse();
+    }
+
+    @Test
+    void shouldAllowActivatingNextPhaseAfterMigration() {
+      // given — a migrated multi-phase plan whose phase 0 is already activated
+      final var memberJoin = new MemberJoinOperation(MEMBER_0);
+      final var partitionJoin = new PartitionJoinOperation(MEMBER_0, 1, 1);
+      final var legacy =
+          ClusterConfiguration.builder()
+              .version(5)
+              .members(Map.of(MEMBER_0, activeMember()))
+              .pendingChanges(
+                  Optional.of(ClusterChangePlan.init(2, List.of(memberJoin, partitionJoin))))
+              .build();
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+
+      // when — advance to phase 1, exactly as would happen for a plan started via initPlan
+      final var advanced = migrated.activateNextPhase();
+
+      // then — phase 1 (the default-group phase) is now activated
+      assertThat(advanced.phasedChangeState().pending().orElseThrow().currentPhaseIndex())
+          .isEqualTo(1);
+      assertThat(
+              advanced.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP).pendingChanges())
+          .isPresent();
+    }
+
+    @Test
+    void shouldNotFailMigrationWhenNoPendingPlanExists() {
+      // given — no pending plan at all
+      final var legacy =
+          ClusterConfiguration.builder()
+              .version(5)
+              .members(Map.of(MEMBER_0, activeMember()))
+              .build();
+
+      // when
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+
+      // then — nothing is activated anywhere
+      assertThat(migrated.phasedChangeState().pending()).isEmpty();
+      assertThat(migrated.globalConfiguration().hasPendingChanges()).isFalse();
+      assertThat(
+              migrated
+                  .partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP)
+                  .hasPendingChanges())
+          .isFalse();
     }
 
     @Test
