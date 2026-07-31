@@ -56,8 +56,6 @@ import org.slf4j.LoggerFactory;
  */
 public class TimeMonitoringReplicationController implements ReplicationController {
 
-  public static final int DEFAULT_QUEUE_CAPACITY = 8192;
-
   private static final Logger LOG =
       LoggerFactory.getLogger(TimeMonitoringReplicationController.class);
 
@@ -66,12 +64,14 @@ public class TimeMonitoringReplicationController implements ReplicationControlle
   private final ReplicationConfiguration config;
   private final int partitionId;
   private final InstantSource clock;
+  private final long queueDebounceMillis;
   private final RdbmsWriterMetrics metrics;
 
   private final BlockingQueue<LagPositionEntry> pendingEntries;
   private final AtomicLong latestFlushedPosition = new AtomicLong(-1);
   private final AtomicLong acknowledgedPosition = new AtomicLong(-1);
   private final AtomicBoolean paused = new AtomicBoolean(false);
+  private long lastAdded = Long.MIN_VALUE;
 
   private volatile ScheduledTask replicationCheckTask;
 
@@ -89,7 +89,8 @@ public class TimeMonitoringReplicationController implements ReplicationControlle
     this.clock = clock;
     this.metrics = metrics;
 
-    pendingEntries = new ArrayBlockingQueue<>(DEFAULT_QUEUE_CAPACITY);
+    queueDebounceMillis = config.getQueueDebounceTime().toMillis();
+    pendingEntries = new ArrayBlockingQueue<>(config.getQueueCapacity());
     replicationCheckTask =
         controller.scheduleCancellableTask(config.getPollingInterval(), this::checkReplication);
   }
@@ -98,11 +99,28 @@ public class TimeMonitoringReplicationController implements ReplicationControlle
    * Records the latest flushed position, together with the time it was flushed. The position will
    * be acknowledged to the broker once a subsequent replication check determines it is old enough
    * to be covered by the current replication lag.
+   *
+   * <p>Entries within {@code queueDebounceTime} of the last queued one are coalesced: the position
+   * is still recorded for metrics, but no new queue entry is added, since a position that recent
+   * will be confirmed alongside (or shortly after) the previous entry anyway.
    */
   @Override
   public void onFlush(final long exporterPosition) {
     latestFlushedPosition.set(exporterPosition);
-    if (!pendingEntries.offer(new LagPositionEntry(exporterPosition, clock.millis()))) {
+    final long now = clock.millis();
+
+    if (queueDebounceMillis > 0
+        && !pendingEntries.isEmpty()
+        && now - lastAdded < queueDebounceMillis) {
+      LOG.debug(
+          "[RDBMS Exporter P{}] Debouncing flush (position={}), last added {} ms ago",
+          partitionId,
+          exporterPosition,
+          now - lastAdded);
+      return;
+    }
+
+    if (!pendingEntries.offer(new LagPositionEntry(exporterPosition, now))) {
       // it's fine to just drop. When we are able to compact, when we export a new entry it will
       // be added. If the queue is not full for too much it's not a problem, otherwise we will
       // just hit the max_lag bound.
@@ -110,6 +128,8 @@ public class TimeMonitoringReplicationController implements ReplicationControlle
           "[RDBMS Exporter P{}] Replication queue is full, dropping position entry (position={})",
           partitionId,
           exporterPosition);
+    } else {
+      lastAdded = now;
     }
   }
 

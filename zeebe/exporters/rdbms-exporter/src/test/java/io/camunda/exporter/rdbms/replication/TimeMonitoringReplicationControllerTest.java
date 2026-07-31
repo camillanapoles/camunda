@@ -54,6 +54,9 @@ class TimeMonitoringReplicationControllerTest {
     config.setMaxLag(MAX_LAG);
     config.setMinSyncReplicas(MIN_SYNC_REPLICAS);
     config.setPauseOnMaxLagExceeded(true);
+    // disabled by default so existing tests get one queue entry per onFlush call; dedicated tests
+    // below set a non-zero value to exercise debouncing itself
+    config.setQueueDebounceTime(Duration.ZERO);
 
     scheduledTask = mock(ScheduledTask.class);
     clock = mock(InstantSource.class);
@@ -102,13 +105,16 @@ class TimeMonitoringReplicationControllerTest {
   @Test
   void shouldDropEntryOnFullQueue() {
     // given - a controller with a queue that is already full
+    config.setQueueCapacity(3);
     final var replicationController = createController();
-    for (int i = 0; i < TimeMonitoringReplicationController.DEFAULT_QUEUE_CAPACITY; i++) {
+    for (int i = 0; i < 3; i++) {
+      when(clock.millis()).thenReturn((long) i);
       replicationController.onFlush(i);
     }
 
     // when - one more flush that should be silently dropped
-    replicationController.onFlush(TimeMonitoringReplicationController.DEFAULT_QUEUE_CAPACITY + 1);
+    when(clock.millis()).thenReturn(3L);
+    replicationController.onFlush(4);
 
     // then - no exception, no crash
     assertThat(replicationController.isReplicationInSync()).isTrue();
@@ -377,6 +383,69 @@ class TimeMonitoringReplicationControllerTest {
       // then - acknowledgment depends only on position age, independent of the pause flag
       assertThat(replicationController.isReplicationInSync()).isTrue();
       verify(controller).updateLastExportedRecordPosition(100L);
+    }
+  }
+
+  @Nested
+  class QueueDebounceTest {
+
+    @Test
+    void shouldDebounceFlushesWithinDebounceWindow() {
+      // given - flushes 1s and 4s after the first, both within a 5s debounce window
+      config.setQueueDebounceTime(Duration.ofSeconds(5));
+      final var replicationController = createController();
+      replicationController.onFlush(100L); // queued at t=0
+      when(clock.millis()).thenReturn(1_000L);
+      replicationController.onFlush(200L); // debounced
+      when(clock.millis()).thenReturn(4_000L);
+      replicationController.onFlush(300L); // debounced
+
+      // when - checked well after all three positions would otherwise be old enough
+      when(clock.millis()).thenReturn(10_000L);
+      when(statusProvider.getReplicationStatuses())
+          .thenReturn(List.of(new ReplicationLagStatus("replica-1", 0L)));
+      replicationController.checkReplication();
+
+      // then - only the first, actually-queued entry is acknowledged
+      verify(controller).updateLastExportedRecordPosition(100L);
+      verify(controller, never()).updateLastExportedRecordPosition(200L);
+      verify(controller, never()).updateLastExportedRecordPosition(300L);
+    }
+
+    @Test
+    void shouldQueueNewEntryOnceDebounceWindowElapses() {
+      // given
+      config.setQueueDebounceTime(Duration.ofSeconds(5));
+      final var replicationController = createController();
+      replicationController.onFlush(100L); // queued at t=0
+
+      // when - next flush happens after the debounce window has elapsed
+      when(clock.millis()).thenReturn(6_000L);
+      replicationController.onFlush(200L); // queued at t=6000
+
+      when(clock.millis()).thenReturn(20_000L);
+      when(statusProvider.getReplicationStatuses())
+          .thenReturn(List.of(new ReplicationLagStatus("replica-1", 0L)));
+      replicationController.checkReplication();
+
+      // then - both entries were queued, so the latest is acknowledged
+      verify(controller).updateLastExportedRecordPosition(200L);
+    }
+
+    @Test
+    void shouldStillUpdateLatestFlushedPositionMetricWhenDebounced() {
+      // given
+      config.setQueueDebounceTime(Duration.ofSeconds(5));
+      final var replicationController = createController();
+      replicationController.onFlush(100L);
+
+      // when - debounced flush
+      when(clock.millis()).thenReturn(1_000L);
+      replicationController.onFlush(200L);
+      replicationController.checkReplication();
+
+      // then - metrics reflect the latest flushed position even though it wasn't queued
+      verify(metrics).recordReplicationStatus(any(), anyBoolean(), eq(200L), anyLong());
     }
   }
 
