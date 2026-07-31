@@ -34,6 +34,7 @@ import io.camunda.zeebe.protocol.record.PartitionHealthStatus;
 import io.camunda.zeebe.scheduler.testing.ControlledActorSchedulerExtension;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -871,6 +873,114 @@ final class BrokerTopologyManagerTest {
   }
 
   @Test
+  void shouldNotTrackConfiguredGroupThatIsNotKnownLocally() {
+    // given -- brokers are known locally only for "default" and "tenant1", never for "tenant2"
+    notifyEvent(createMemberAddedEvent(createBroker(BrokerMemberId.from(0))));
+    notifyEvent(createMemberAddedEvent(createBrokerWithGroup(BrokerMemberId.from(0), "tenant1")));
+
+    // when -- the cluster configuration also carries a "tenant2" partition group
+    final var global = globalConfigWithMember(MemberId.from("1"));
+    final var group = singleMemberGroup(MemberId.from("1"), Map.of(1, 1));
+    topologyManager.onClusterConfigurationUpdated(
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            global,
+            Map.of(DEFAULT_PHYSICAL_TENANT_ID, group, "tenant1", group, "tenant2", group),
+            PhasedChangeState.empty()));
+    actorSchedulerRule.workUntilDone();
+
+    // then -- default and tenant1 (known locally) are updated, but tenant2 (unknown locally) is
+    // never queried for its configuration and stays uninitialized
+    assertThat(topologyManager.getTopology().isInitialized()).isTrue();
+    assertThat(topologyManager.getTopology("tenant1").isInitialized()).isTrue();
+    assertThat(topologyManager.getTopology("tenant2").isInitialized())
+        .describedAs("tenant2 has no locally known broker, so it is never tracked")
+        .isFalse();
+  }
+
+  @Test
+  void shouldUpdateOnlyChangedGroupOnIncrementalConfigurationUpdate() {
+    // given -- default and tenant1 are both known locally and both configured
+    notifyEvent(createMemberAddedEvent(createBroker(BrokerMemberId.from(0))));
+    notifyEvent(createMemberAddedEvent(createBrokerWithGroup(BrokerMemberId.from(0), "tenant1")));
+
+    final var global = globalConfigWithMember(MemberId.from("1"));
+    final var defaultGroup = singleMemberGroup(MemberId.from("1"), Map.of(1, 1, 2, 1));
+    final var initialTenant1Group = singleMemberGroup(MemberId.from("1"), Map.of(5, 1));
+    topologyManager.onClusterConfigurationUpdated(
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            global,
+            Map.of(DEFAULT_PHYSICAL_TENANT_ID, defaultGroup, "tenant1", initialTenant1Group),
+            PhasedChangeState.empty()));
+    actorSchedulerRule.workUntilDone();
+    assertThat(topologyManager.getTopology().getPartitionsCount()).isEqualTo(2);
+    assertThat(topologyManager.getTopology("tenant1").getPartitionsCount()).isEqualTo(1);
+
+    // when -- a second update changes only tenant1's partition assignment; default's
+    // configuration object is passed unchanged
+    final var updatedTenant1Group = singleMemberGroup(MemberId.from("1"), Map.of(5, 1, 6, 1));
+    topologyManager.onClusterConfigurationUpdated(
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            global,
+            Map.of(DEFAULT_PHYSICAL_TENANT_ID, defaultGroup, "tenant1", updatedTenant1Group),
+            PhasedChangeState.empty()));
+    actorSchedulerRule.workUntilDone();
+
+    // then -- tenant1 reflects the new partition, default is unaffected by tenant1's change
+    assertThat(topologyManager.getTopology("tenant1").getPartitionsCount()).isEqualTo(2);
+    assertThat(topologyManager.getTopology().getPartitionsCount())
+        .describedAs("default group must be unaffected by tenant1's configuration change")
+        .isEqualTo(2);
+    assertThat(topologyManager.getTopology().getPartitions()).isEqualTo(List.of(1, 2));
+  }
+
+  @Test
+  void shouldFireIncarnationChangedOncePerGroupWhoseIncarnationNumberChanged() {
+    // given -- default and tenant1 are both configured at their initial incarnation number
+    notifyEvent(createMemberAddedEvent(createBroker(BrokerMemberId.from(0))));
+    notifyEvent(createMemberAddedEvent(createBrokerWithGroup(BrokerMemberId.from(0), "tenant1")));
+
+    final var global = globalConfigWithMember(MemberId.from("1"));
+    final var defaultGroup = singleMemberGroup(MemberId.from("1"), Map.of(1, 1));
+    final var tenant1Group = singleMemberGroup(MemberId.from("1"), Map.of(5, 1));
+    topologyManager.onClusterConfigurationUpdated(
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            global,
+            Map.of(DEFAULT_PHYSICAL_TENANT_ID, defaultGroup, "tenant1", tenant1Group),
+            PhasedChangeState.empty()));
+    actorSchedulerRule.workUntilDone();
+
+    final var incarnationChanges = new AtomicInteger();
+    addTopologyListener(
+        new BrokerTopologyListener() {
+          @Override
+          public void clusterIncarnationChanged() {
+            incarnationChanges.incrementAndGet();
+          }
+        });
+
+    // when -- only tenant1's incarnation number advances; default's configuration is unchanged
+    final var tenant1GroupWithNewIncarnation = incrementIncarnation(tenant1Group);
+    topologyManager.onClusterConfigurationUpdated(
+        new CurrentClusterConfiguration(
+            CurrentClusterConfiguration.INITIAL_VERSION,
+            global,
+            Map.of(
+                DEFAULT_PHYSICAL_TENANT_ID,
+                defaultGroup,
+                "tenant1",
+                tenant1GroupWithNewIncarnation),
+            PhasedChangeState.empty()));
+    actorSchedulerRule.workUntilDone();
+
+    // then -- the listener fires exactly once, for tenant1's incarnation bump, not for default
+    assertThat(incarnationChanges).hasValue(1);
+  }
+
+  @Test
   void shouldPreserveLiveStateWhenGroupHasNoPartitionGroupConfiguration() {
     // given -- a broker has already joined the "tenant1" group, so live state (brokers, leaders)
     // is established for it
@@ -918,6 +1028,44 @@ final class BrokerTopologyManagerTest {
 
   private BrokerInfo createBrokerWithGroup(final BrokerMemberId brokerId, final String group) {
     return createBroker(brokerId).setPartitionGroup(group);
+  }
+
+  private static GlobalConfiguration globalConfigWithMember(final MemberId memberId) {
+    return new GlobalConfiguration(
+        GlobalConfiguration.INITIAL_VERSION,
+        Optional.empty(),
+        Map.of(memberId, BrokerState.initializeAsActive()),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  // builds a partition group configuration hosted by a single member, at the initial incarnation
+  private static PartitionGroupConfiguration singleMemberGroup(
+      final MemberId memberId, final Map<Integer, Integer> partitionIdToPriority) {
+    final Map<Integer, PartitionState> partitions = new HashMap<>();
+    partitionIdToPriority.forEach(
+        (partitionId, priority) ->
+            partitions.put(
+                partitionId, PartitionState.active(priority, DynamicPartitionConfig.init())));
+    return new PartitionGroupConfiguration(
+        PartitionGroupConfiguration.INITIAL_VERSION,
+        PartitionGroupConfiguration.INITIAL_INCARNATION_NUMBER,
+        Map.of(memberId, BrokerPartitionState.initialize(partitions)),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  private static PartitionGroupConfiguration incrementIncarnation(
+      final PartitionGroupConfiguration group) {
+    return new PartitionGroupConfiguration(
+        group.version(),
+        group.incarnationNumber() + 1,
+        group.members(),
+        group.routingState(),
+        group.pendingChanges(),
+        group.lastChange());
   }
 
   private ClusterMembershipEvent createMemberAddedEvent(final BrokerInfo broker) {
