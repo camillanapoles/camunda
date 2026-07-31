@@ -21,19 +21,17 @@ import io.camunda.service.security.SecurityContextProvider;
 import io.camunda.zeebe.broker.client.api.BrokerClient;
 import io.camunda.zeebe.dynamic.config.api.ClusterConfigurationChangeResponse;
 import io.camunda.zeebe.dynamic.config.api.ClusterConfigurationManagementRequest.ModeChangeRequest;
+import io.camunda.zeebe.dynamic.config.api.ClusterConfigurationManagementRequest.RestoreRequest;
 import io.camunda.zeebe.dynamic.config.api.ClusterConfigurationManagementRequestSender;
 import io.camunda.zeebe.dynamic.config.api.ErrorResponse;
+import io.camunda.zeebe.dynamic.config.state.ClusterConfiguration;
 import io.camunda.zeebe.dynamic.config.state.Mode;
 import io.camunda.zeebe.util.Either;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.jspecify.annotations.NullMarked;
 
 @NullMarked
 public final class RecoveryServices extends PhysicalTenantScopedApiServices<RecoveryServices> {
-
-  private static final List<RequiredAuthorization<Object>> MODE_CHANGE_AUTHORIZATIONS =
-      List.of(SYSTEM_UPDATE_AUTHORIZATION, BACKUP_RESTORE_AUTHORIZATION);
 
   private final ClusterConfigurationManagementRequestSender clusterConfigurationRequestSender;
   private final AuthorizationChecker authorizationChecker;
@@ -61,23 +59,44 @@ public final class RecoveryServices extends PhysicalTenantScopedApiServices<Reco
 
   public CompletableFuture<Either<ErrorResponse, ClusterConfigurationChangeResponse>> changeMode(
       final Mode mode, final boolean dryRun, final CamundaAuthentication authentication) {
-    if (MODE_CHANGE_AUTHORIZATIONS.stream().noneMatch(a -> hasPermission(a, authentication))) {
+    if (missingPermission(SYSTEM_UPDATE_AUTHORIZATION, authentication)
+        && missingPermission(BACKUP_RESTORE_AUTHORIZATION, authentication)) {
       return CompletableFuture.failedFuture(
-          ErrorMapper.createForbiddenException(MODE_CHANGE_AUTHORIZATIONS.getFirst()));
+          ErrorMapper.createForbiddenException(SYSTEM_UPDATE_AUTHORIZATION));
     }
 
     return clusterConfigurationRequestSender.modeChange(
         new ModeChangeRequest(getPhysicalTenantId(), mode, dryRun));
   }
 
-  private boolean hasPermission(
+  public CompletableFuture<Either<ErrorResponse, ClusterConfigurationChangeResponse>> restore(
+      final RestoreRequest restoreRequest, final CamundaAuthentication authentication) {
+    if (missingPermission(BACKUP_RESTORE_AUTHORIZATION, authentication)) {
+      return CompletableFuture.failedFuture(
+          ErrorMapper.createForbiddenException(BACKUP_RESTORE_AUTHORIZATION));
+    }
+
+    return clusterConfigurationRequestSender.restore(restoreRequest);
+  }
+
+  public CompletableFuture<Either<ErrorResponse, ClusterConfiguration>> restoreStatus(
+      final CamundaAuthentication authentication) {
+    if (missingPermission(BACKUP_RESTORE_AUTHORIZATION, authentication)) {
+      return CompletableFuture.failedFuture(
+          ErrorMapper.createForbiddenException(BACKUP_RESTORE_AUTHORIZATION));
+    }
+
+    return clusterConfigurationRequestSender.getTopology();
+  }
+
+  private boolean missingPermission(
       final RequiredAuthorization<?> requiredAuthorization,
       final CamundaAuthentication authentication) {
     if (!authorizationsConfig.isEnabled()) {
-      return true;
+      return false;
     }
 
-    return authorizationChecker
+    return !authorizationChecker
         .collectPermissionTypes(
             AuthorizationScope.WILDCARD_CHAR, requiredAuthorization.resourceType(), authentication)
         .contains(requiredAuthorization.permissionType());
