@@ -158,8 +158,10 @@ class CurrentClusterConfigurationTest {
               .pendingChanges(Optional.of(pending))
               .build();
 
-      // when
-      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+      // when — fromLegacy() itself is a pure conversion; activatePendingPhase() is the explicit
+      // step a one-time-migration caller takes to start driving the pending plan (mirrors what
+      // PersistedCurrentClusterConfiguration does when upgrading an on-disk v1 file)
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy).activatePendingPhase();
 
       // then — the ops become three phases in order: [global], [default: 2 partition ops], [global]
       final var plan = migrated.phasedChangeState().pending().orElseThrow();
@@ -196,7 +198,7 @@ class CurrentClusterConfigurationTest {
               .build();
 
       // when
-      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy).activatePendingPhase();
 
       // then — phase 0 is already activated on the default group, mirroring initPlan's semantics
       final var defaultGroup = migrated.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP);
@@ -219,7 +221,7 @@ class CurrentClusterConfigurationTest {
               .pendingChanges(
                   Optional.of(ClusterChangePlan.init(2, List.of(memberJoin, partitionJoin))))
               .build();
-      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy).activatePendingPhase();
 
       // when — advance to phase 1, exactly as would happen for a plan started via initPlan
       final var advanced = migrated.activateNextPhase();
@@ -252,6 +254,41 @@ class CurrentClusterConfigurationTest {
                   .partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP)
                   .hasPendingChanges())
           .isFalse();
+    }
+
+    @Test
+    void shouldNotActivateThePendingPlanOnItsOwn() {
+      // given — a legacy pending plan whose first run of operations is partition-scoped
+      final var join = new PartitionJoinOperation(MEMBER_0, 1, 1);
+      final var legacy =
+          ClusterConfiguration.builder()
+              .version(5)
+              .members(Map.of(MEMBER_0, activeMember()))
+              .pendingChanges(Optional.of(ClusterChangePlan.init(2, List.of(join))))
+              .build();
+
+      // when — fromLegacy() alone, without the explicit activatePendingPhase() step
+      final var migrated = CurrentClusterConfiguration.fromLegacy(legacy);
+
+      // then — the plan is recorded (phase 0 exists) but not activated into the default group.
+      // fromLegacy() must stay a pure, repeatable conversion: it is also called on every gossip
+      // update by BrokerTopologyManagerImpl#onClusterConfigurationUpdated(ClusterConfiguration)
+      // purely for read-only topology reporting. If it activated the phase itself, every such call
+      // would call startConfigurationChange again on a freshly-built (never-"pending") default
+      // group, endlessly restarting an already in-progress plan from scratch — this was a real
+      // regression caught by ExporterEnableTest once a broker/gateway kept re-deriving its topology
+      // from repeated legacy gossip.
+      assertThat(migrated.phasedChangeState().pending()).isPresent();
+      assertThat(
+              migrated
+                  .partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP)
+                  .hasPendingChanges())
+          .isFalse();
+
+      // and — calling fromLegacy() again on the same input is idempotent (no growing version)
+      final var migratedAgain = CurrentClusterConfiguration.fromLegacy(legacy);
+      assertThat(migratedAgain.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP).version())
+          .isEqualTo(migrated.partitionGroup(CurrentClusterConfiguration.DEFAULT_GROUP).version());
     }
 
     @Test
