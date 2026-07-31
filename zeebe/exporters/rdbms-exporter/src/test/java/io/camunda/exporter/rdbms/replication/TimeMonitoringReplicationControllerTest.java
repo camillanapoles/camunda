@@ -452,13 +452,19 @@ class TimeMonitoringReplicationControllerTest {
   @Nested
   class RemoveConfirmedEntriesTest {
 
+    private AbstractReplicationController.PendingEntry drainConfirmed(
+        final TimeMonitoringReplicationController replicationController, final Duration lag) {
+      final long safeBeforeMs = clock.millis() - lag.toMillis();
+      return replicationController.drainConfirmed(entry -> entry.enqueueTimeMs() <= safeBeforeMs);
+    }
+
     @Test
     void shouldReturnNullWhenQueueIsEmpty() {
       // given
       final var replicationController = createController();
 
       // when
-      final var result = replicationController.removeConfirmedEntries(Duration.ofSeconds(5));
+      final var result = drainConfirmed(replicationController, Duration.ofSeconds(5));
 
       // then
       assertThat(result).isNull();
@@ -472,7 +478,7 @@ class TimeMonitoringReplicationControllerTest {
 
       // when - cutoff is in the future relative to the flush, but only barely: 1s elapsed, 5s lag
       when(clock.millis()).thenReturn(1_000L);
-      final var result = replicationController.removeConfirmedEntries(Duration.ofSeconds(5));
+      final var result = drainConfirmed(replicationController, Duration.ofSeconds(5));
 
       // then
       assertThat(result).isNull();
@@ -490,7 +496,7 @@ class TimeMonitoringReplicationControllerTest {
 
       // when - checked at t=12s with a 5s lag: cutoff is t=7s
       when(clock.millis()).thenReturn(12_000L);
-      final var result = replicationController.removeConfirmedEntries(Duration.ofSeconds(5));
+      final var result = drainConfirmed(replicationController, Duration.ofSeconds(5));
 
       // then - entries at t=0 and t=5s are confirmed; the one at t=10s is not
       assertThat(result).isNotNull();
@@ -507,7 +513,7 @@ class TimeMonitoringReplicationControllerTest {
 
       // when
       when(clock.millis()).thenReturn(2_000L);
-      final var result = replicationController.removeConfirmedEntries(Duration.ZERO);
+      final var result = drainConfirmed(replicationController, Duration.ZERO);
 
       // then
       assertThat(result).isNotNull();
