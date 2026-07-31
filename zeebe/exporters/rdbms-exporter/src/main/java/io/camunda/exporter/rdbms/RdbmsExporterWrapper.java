@@ -181,6 +181,7 @@ public class RdbmsExporterWrapper implements Exporter {
                   replicationLagProvider,
                   config.getAsyncReplication(),
                   partitionId,
+                  context.clock(),
                   rdbmsWriters.getMetrics()));
         }
         case DELAY ->

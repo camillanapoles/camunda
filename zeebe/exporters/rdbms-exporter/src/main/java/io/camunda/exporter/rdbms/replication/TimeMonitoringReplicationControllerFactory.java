@@ -11,28 +11,32 @@ import io.camunda.db.rdbms.read.replication.ReplicationLagProvider;
 import io.camunda.db.rdbms.write.RdbmsWriterMetrics;
 import io.camunda.exporter.rdbms.ExporterConfiguration.ReplicationConfiguration;
 import io.camunda.zeebe.exporter.api.context.Controller;
+import java.time.InstantSource;
 
 public class TimeMonitoringReplicationControllerFactory implements ReplicationControllerFactory {
 
   private final ReplicationLagProvider statusProvider;
   private final ReplicationConfiguration config;
   private final int partitionId;
+  private final InstantSource clock;
   private final RdbmsWriterMetrics metrics;
 
   public TimeMonitoringReplicationControllerFactory(
       final ReplicationLagProvider statusProvider,
       final ReplicationConfiguration config,
       final int partitionId,
+      final InstantSource clock,
       final RdbmsWriterMetrics metrics) {
     this.statusProvider = statusProvider;
     this.config = config;
     this.partitionId = partitionId;
+    this.clock = clock;
     this.metrics = metrics;
   }
 
   @Override
   public ReplicationController createReplicationController(final Controller controller) {
     return new TimeMonitoringReplicationController(
-        controller, statusProvider, config, partitionId, metrics);
+        controller, statusProvider, config, partitionId, clock, metrics);
   }
 }
